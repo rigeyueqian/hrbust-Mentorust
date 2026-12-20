@@ -25,6 +25,7 @@ pub enum Status {
     },
     /// 认证成功
     AuthSuccess {
+        echo: Option<u32>,
         dest_mac: [u8; 6],
     },
     /// 重新连接

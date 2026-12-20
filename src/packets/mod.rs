@@ -97,23 +97,38 @@ pub fn build_password_packet(
 }
 
 /// 心跳包
-pub fn build_heartbeat_packet(
-    dest_mac: &[u8],
-    local_mac: &[u8],
-) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(16 + 2);
-    packet.extend_from_slice(&build_eap(dest_mac, local_mac, ETH_P_PAE, VERSION_8021X_2001, TYPE_EAPOL_HEARTBEAT));
-
-    const ECHO_DATA: [u8; 30] = [
-        0xFF,0xFF,0x37,0x77,0x7F,0x9F,0xF7,0xFF,0x00,0x00,0xFF,0xFF,0x37,0x77,0x7F,
-        0x9F,0xF7,0xFF,0x00,0x00,0xFF,0xFF,0x37,0x77,0x7F,0x3F,0xFF,0x00,0x00,0x00
-    ];
-    packet.put_u16(0x1e);
-    packet.extend_from_slice(&ECHO_DATA);
-
-    packet
+pub fn echo_value(frame: &[u8]) -> Option<u32> {
+    let pos = 157 + usize::from(*frame.get(27)?);
+    let field = frame.get(pos..pos+4)?;
+    Some(u32::from_be_bytes(crate::eap::utils::decrypt_rtv(field).try_into().ok()?))
 }
 
+pub fn build_heartbeat_packet(dest: &[u8], local: &[u8], session: u32, sequence: u32) -> Vec<u8> {
+    let mut frame = build_eap(dest, local, ETH_P_PAE, VERSION_8021X_2001, TYPE_EAPOL_HEARTBEAT);
+    frame.extend_from_slice(&30u16.to_be_bytes());
+    for value in [session.wrapping_add(sequence), sequence] {
+        frame.extend_from_slice(&[255,255,55,119,127,159]);
+        frame.extend_from_slice(&encrypt_rtv(&value.to_be_bytes()));
+    }
+    frame.extend_from_slice(&[255,255,55,119,127,63,255]);
+    frame
+}
+
+#[test]
+fn session_echo_roundtrip(){
+    let mut success=vec![0u8;164];
+    success[27]=3;
+    assert_eq!(echo_value(&success[..163]),None);
+    success[160..].copy_from_slice(&[0xff,0xff,0xff,0x7f]);
+    assert_eq!(echo_value(&success),Some(1));
+    let a=build_heartbeat_packet(&[1;6],&[2;6],1,0x102b);
+    let b=build_heartbeat_packet(&[1;6],&[2;6],1,0x102c);
+    assert_eq!(a.len(),45);
+    assert_eq!(&a[12..18],&[0x88,0x8e,1,0xbf,0,30]);
+    assert_eq!(&a[34..38],&[255,255,247,43]);
+    assert_eq!(&a[24..28],&b[34..38]);
+    assert_ne!(a,b);
+}
 pub(crate) fn build_ruijie_private_extended_data(
     local_mac: &[u8],
     ipv4: &[u8],

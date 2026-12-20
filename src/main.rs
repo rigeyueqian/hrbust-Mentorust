@@ -112,7 +112,7 @@ fn auth(
                     }).expect("发送尝试重新认证包失败");
                     continue
                 }
-                if let Status::AuthSuccess { dest_mac: new_dest_mac } = status {
+                if let Status::AuthSuccess { dest_mac: new_dest_mac, .. } = status {
                     retries = 0;
                     dest_mac = new_dest_mac;
                     if watcher.as_mut().map_or(true, |child| !matches!(child.try_wait(), Ok(None))) {
@@ -134,7 +134,7 @@ fn auth(
             Err(RecvTimeoutError::Timeout) => {
                 retries += 1;
                 match cap.status() {
-                    Status::AuthSuccess { dest_mac: _dest_mac } => {
+                    Status::AuthSuccess { dest_mac: _dest_mac, .. } => {
                         if retries >= 2 {
                             retries = 0;
                             //info!("发送心跳包...");
@@ -171,6 +171,8 @@ fn spawn_packet_sender(
     password: String,
 ) -> std::sync::mpsc::Sender<Status> {
     let (sender, mut receiver) = std::sync::mpsc::channel();
+    let mut sequence = 0x102bu32;
+    let mut session = 0u32;
     thread::spawn(move || {
         loop {
             let status = match receiver.recv() {
@@ -209,13 +211,21 @@ fn spawn_packet_sender(
                 }
                 Status::AuthSuccess { .. } => {
                     info!("认证成功...欢迎来到互联网世界！");
+                    if let Status::AuthSuccess {dest_mac,echo}=status {
+                        session=echo.unwrap_or_default();
+                        info!("心跳参数{}",if echo.is_some() {"已就绪"} else {"缺失"});
+                        let frame=packets::build_heartbeat_packet(&dest_mac,&local_mac,session,sequence);
+                        if transmit.sendpacket(frame.as_slice()).is_err(){exit(4)}
+                        sequence=sequence.wrapping_add(1);
+                    }
                 }
                 Status::Reconnect => unreachable!(),
                 Status::Logoff => {
                     exit(0);
                 }
                 Status::Heartbeat { dest_mac } => {
-                    let packet = packets::build_heartbeat_packet(&dest_mac, &local_mac);
+                    let packet = packets::build_heartbeat_packet(&dest_mac, &local_mac,session,sequence);
+                    sequence=sequence.wrapping_add(1);
                     if transmit.sendpacket(packet.as_slice()).is_err(){exit(4)}
                 }
             }
@@ -232,6 +242,7 @@ fn start_loop(sc: Arc<SharedCapture>, mut cap:Capture<Active>, ipv4: [u8; 4], ip
                 break
             }
 
+            let mut server:Option<[u8;6]>=None;
             let result = cap.for_each(None, |packet| {
                 if packet.data.len() < 23 {return;}
                 if packet.data[12] != 0x88 || packet.data[13] != 0x8e {
@@ -240,14 +251,19 @@ fn start_loop(sc: Arc<SharedCapture>, mut cap:Capture<Active>, ipv4: [u8; 4], ip
                     }
                     return;
                 }
+                let source:[u8;6]=packet.data[6..12].try_into().unwrap();
+                if server.is_some_and(|peer|peer!=source){return;}
+                if packet.data[15]!=0 {return;}
                 if packet.data[18] == CODE_REQUEST && packet.data[22] == EAP_TYPE_IDENTITY {
+                    server=Some(source);
                     sender.send(Status::EapRequestIdentity {
                         dest_mac: [packet.data[6], packet.data[7], packet.data[8], packet.data[9], packet.data[10], packet.data[11]],
                         ipv4,
                         ipv6,
                         id: packet.data[19],
                     }).unwrap();
-                } else if packet.data[18] == CODE_REQUEST && packet.data[22] == EAP_TYPE_MD5_CHALLENGE {
+                } else if server.is_none(){return;}
+                else if packet.data[18] == CODE_REQUEST && packet.data[22] == EAP_TYPE_MD5_CHALLENGE {
                     if packet.data.len() < 24 {return;}
                     let seed_len = packet.data[23] as usize;
                     if seed_len > 128 || seed_len + 24 > packet.data.len() {return;}
@@ -278,6 +294,7 @@ fn start_loop(sc: Arc<SharedCapture>, mut cap:Capture<Active>, ipv4: [u8; 4], ip
                         }
                     }
                     sender.send(Status::AuthSuccess {
+                        echo:packets::echo_value(packet.data),
                         dest_mac: [packet.data[6], packet.data[7], packet.data[8], packet.data[9], packet.data[10], packet.data[11]],
                     }).unwrap();
                 } else if packet.data[18] == CODE_FAILURE {
@@ -308,6 +325,7 @@ fn start_loop(sc: Arc<SharedCapture>, mut cap:Capture<Active>, ipv4: [u8; 4], ip
                         Status::AuthSuccess { .. } => {
                             // 掉线 需要重连
                             warn!("报错预测：网络掉线或被踢下线...正在尝试重新连接...");
+                            server=None;
                             sender.send(Status::Reconnect).unwrap();
                             return;
                         }

@@ -17,7 +17,9 @@ Copy-Item 'target\x86_64-pc-windows-gnu\release\mentorust.exe' "$out\Mentorust.e
 $ErrorActionPreference='Stop'
 $csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 foreach($pair in @{'Session'='MentorustSession';'Login'='校园网登录';'Silent'='MentorustSilent'}.GetEnumerator()){
-    & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$out\$($pair.Value).exe" "$($pair.Key).cs"
+    $extra = @()
+    if($pair.Key -ne "Session") { $extra = @("WiredAuth.cs") }
+    & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$out\$($pair.Value).exe" "$($pair.Key).cs" @extra
     if($LASTEXITCODE){throw "Compile failed: $($pair.Key)"}
 }
 Copy-Item *.cmd,README.md,LICENSE,pcap\LICENSE-MIT,pcap\LICENSE-APACHE $out -Force

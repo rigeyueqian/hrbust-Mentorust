@@ -55,7 +55,7 @@ class Login : Form {
     Login(){
         Text="Mentorust · 有线校园网"; Font=new Font("Microsoft YaHei UI",10);
         AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
-        ClientSize=new Size(452,384);FormBorderStyle=FormBorderStyle.FixedDialog;
+        ClientSize=new Size(452,492);FormBorderStyle=FormBorderStyle.FixedDialog;
         MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;BackColor=Color.White;
         Add(new Label(),"校园网登录",26,20,390,40).Font=new Font(Font.FontFamily,16,FontStyle.Bold);
         Add(new Label(),"连接前请先退出锐捷。仅保存账号不会断网。",28,65,400,28);
@@ -69,6 +69,21 @@ class Login : Form {
         Add(connect,"保存并连接",268,294,152,44);
         connect.FlatStyle=FlatStyle.Flat;connect.BackColor=Color.FromArgb(16,92,160);connect.ForeColor=Color.White;
         Add(new Label(),"账号和密码保存在 Windows 凭据管理器中。",28,350,410,28).ForeColor=Color.DimGray;
+        var auto=Add(new CheckBox(),"连接时自动处理 Windows 有线认证冲突",28,382,400,30);
+        auto.Checked=WiredAuth.Enabled;
+        auto.CheckedChanged+=delegate{
+            try{WiredAuth.SetAuto(auto.Checked);Report(auto.Checked?"下次启动连接时将自动检测冲突。":"已关闭自动修复，不更改当前网卡设置。",false);}
+            catch{Report("保存选项失败，请检查用户目录。",true);}
+        };
+        var inspect=Add(new Button(),"检查认证冲突",28,427,165,40);
+        var restore=Add(new Button(),"恢复 Windows 自动认证",203,427,217,40);
+        inspect.Click+=delegate{Report(WiredAuth.Check(false),false);};
+        restore.Click+=delegate{
+            if(MessageBox.Show(this,"将重新开启 Realtek 网卡的 Windows 有线自动认证，并关闭本软件的自动修复。这可能造成断网。确定继续吗？","恢复系统认证",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            var result=WiredAuth.Restore();
+            auto.Checked=WiredAuth.Enabled;
+            Report(result,false);
+        };
         user.TextChanged+=delegate{UpdateText();};pass.TextChanged+=delegate{UpdateText();};
         save.Click+=delegate{Run(false);};connect.Click+=delegate{Run(true);};
         remove.Click+=delegate{
