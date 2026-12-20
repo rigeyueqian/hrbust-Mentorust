@@ -1,0 +1,10 @@
+/target
+
+/dist/
+*.exe
+*.log
+*.zip
+*.pdb
+.env
+/pcap/tests/data/*.pcap
+
