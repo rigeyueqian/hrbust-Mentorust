@@ -25,15 +25,15 @@ const RTV_ID_DNS: u8 = 0x76;
 const RTV_ID_UNK_1: u8 = 0x79;
 
 pub fn rtv_net_config(
-    ipv4: &[u8],
+    net: &crate::net::Wired,
 ) -> Vec<u8> {
     let mut net_data = BytesMut::new();
     net_data.put_u32(RTV_FLAG);
-    net_data.put_u8(1);
-    net_data.put_slice(ipv4);
-    net_data.put_slice(&[255, 255, 0, 0]);
-    net_data.put_slice(&[ipv4[0], ipv4[1], 255, 254]);
-    net_data.put_slice(&[114, 114, 114, 114]);
+    net_data.put_u8(net.dhcp as u8);
+    net_data.put_slice(&net.ip);
+    net_data.put_slice(&net.mask);
+    net_data.put_slice(&net.gateway);
+    net_data.put_slice(&net.dns.first().map(|v|v.octets()).unwrap_or_default());
     let sum = check_sum(net_data.as_ref());
     net_data.put_slice(&sum);
     let net_data = encrypt_rtv(net_data.as_ref());
@@ -74,13 +74,12 @@ pub fn rtv_random_string() -> Bytes {
     pkt.freeze()
 }
 
-pub fn rtv_dhcp_flag() -> Bytes {
+pub fn rtv_dhcp_flag(enable_dhcp:bool) -> Bytes {
     let mut pkt = BytesMut::new();
     pkt.put_u32(RTV_FLAG);
     pkt.put_u8(RTV_ID_DHCP_FLAG);
     pkt.put_u8(0x06); // len
-    let enable_dhcp = std::env::var("EAPOL_ENABLE_DHCP")
-        .map_or(false, |v| v == "1");
+
     pkt.put_u32(if enable_dhcp { 1 } else { 0 });
     pkt.put_u16(0x1a_0e);
     pkt.freeze()
@@ -256,12 +255,12 @@ pub fn rtv_unk_1() -> Bytes {
     pkt.freeze()
 }
 
-pub fn rtv_dns() -> Bytes {
+pub fn rtv_dns(net:&crate::net::Wired) -> Bytes {
     let mut pkt = BytesMut::new();
     pkt.put_u32(RTV_FLAG);
     pkt.put_u8(RTV_ID_DNS);
-    pkt.put_u8(23 + 2);
-    pkt.put_slice("1.1.1.1;8.8.8.8;8.8.4.4".as_bytes());
+    let dns=net.dns.iter().map(|v|v.to_string()).collect::<Vec<_>>().join(";"); pkt.put_u8(dns.len() as u8 + 2);
+    pkt.put_slice(dns.as_bytes());
     pkt.freeze()
 }
 

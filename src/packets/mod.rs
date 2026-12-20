@@ -121,11 +121,12 @@ pub(crate) fn build_ruijie_private_extended_data(
 ) -> Bytes {
     let mut pkt = BytesMut::new();
 
-    pkt.extend_from_slice(rtv::rtv_net_config(ipv4).as_slice());
+    let net=crate::net::parameters(local_mac).unwrap_or_else(||{let mut n=crate::net::Wired::default(); n.ip.copy_from_slice(ipv4); n});
+    pkt.extend_from_slice(rtv::rtv_net_config(&net).as_slice());
     pkt.put(rtv::rtv_process_name());
     pkt.put(rtv::rtv_empty());
     pkt.put(rtv::rtv_random_string());
-    pkt.put(rtv::rtv_dhcp_flag());
+    pkt.put(rtv::rtv_dhcp_flag(net.dhcp));
     pkt.put(rtv::rtv_mac(local_mac));
     pkt.put(rtv::rtv_v4_hash());
     pkt.put(rtv::rtv_ipv6_count());
@@ -140,7 +141,7 @@ pub(crate) fn build_ruijie_private_extended_data(
     pkt.put(rtv::rtv_os_bits());
     pkt.put(rtv::rtv_client_ver());
     pkt.put(rtv::rtv_unk_1());
-    pkt.put(rtv::rtv_dns());
+    pkt.put(rtv::rtv_dns(&net));
 
     pkt.freeze()
 }

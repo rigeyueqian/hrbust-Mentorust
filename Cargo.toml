@@ -5,7 +5,7 @@ authors = ["fuqiuluo","starrykira"]
 edition = "2021"
 
 [dependencies]
-windows-sys = { version="0.59", features=["Win32_Foundation","Win32_Security_Credentials"] }
+windows-sys = { version="0.59", features=["Win32_Foundation","Win32_Security_Credentials","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock"] }
 rpassword = "=7.3.1"
 pcap = { version = "=2.2.0" }
 log = { version = "0.4.22", features = [] }

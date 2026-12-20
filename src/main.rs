@@ -38,7 +38,7 @@ fn auth(
     info!("找到认证服务器或WAN网卡: {:?}", nic.desc.as_ref().unwrap_or(&nic.name));
     let Some(inet) = net::get_network_interface_by_name(&nic.name) else {
         error!("未找到网卡({})的MAC地址，请检查网卡名称是否正确！", nic.name);
-        return;
+        exit(4);
     };
 
     let mut ipv4 = [0u8; 4];
@@ -57,7 +57,7 @@ fn auth(
     let mac = inet.mac.unwrap().to_string().to_lowercase();
     if mac.len() != 17 {
         error!("MAC地址({})格式错误，请检查MAC地址是否正确！", mac);
-        return;
+        exit(4);
     }
     info!("网卡({})IPv4地址: {:?}", nic.desc.as_ref().unwrap_or(&nic.name), ipv4);
     info!("网卡({})IPv6地址: {:?}", nic.desc.as_ref().unwrap_or(&nic.name), ipv6);
@@ -65,13 +65,18 @@ fn auth(
     let cap = match open_pcap(nic.clone(), &mac) {
         Err(e) => {
             error!("监听网卡数据包失败: {:?}", e);
-            return;
+            exit(4);
         }
         Ok(cap) => {
             cap
         }
     };
-    let cap = SharedCapture::new(cap);
+    let receive = cap;
+    let transmit = match open_pcap(nic.clone(), &mac) {
+        Ok(handle) => handle,
+        Err(_) => { error!("有线网卡暂时不可用"); exit(4); }
+    };
+    let cap = SharedCapture::new();
 
     let mut local_mac = [0u8; 6];
     let mut dest_mac = if dhcp_mode == 1 {
@@ -81,8 +86,8 @@ fn auth(
     };
     hex::decode_to_slice(mac.replace(":", ""), &mut local_mac).unwrap();
 
-    let receiver = start_loop(cap.clone(), ipv4, ipv6); // 开始监听
-    let packet_sender = spawn_packet_sender(cap.clone(), local_mac, username, password); // 发送数据包
+    let receiver = start_loop(cap.clone(), receive, ipv4, ipv6); // 开始监听
+    let packet_sender = spawn_packet_sender(cap.clone(), transmit, local_mac, username, password); // 发送数据包
 
     if dhcp_mode == 3 {
         panic!("不支持认证前dhcp")
@@ -130,7 +135,7 @@ fn auth(
                 retries += 1;
                 match cap.status() {
                     Status::AuthSuccess { dest_mac: _dest_mac } => {
-                        if retries == 2 {
+                        if retries >= 2 {
                             retries = 0;
                             //info!("发送心跳包...");
                             packet_sender.send(Status::Heartbeat { dest_mac })
@@ -160,6 +165,7 @@ fn auth(
 
 fn spawn_packet_sender(
     sc: Arc<SharedCapture>,
+    mut transmit:Capture<Active>,
     local_mac: [u8; 6],
     username: String,
     password: String,
@@ -189,17 +195,17 @@ fn spawn_packet_sender(
                         &dest_mac,
                         &local_mac,
                     );
-                    sc.cap_mut().sendpacket(packet.as_slice()).unwrap();
+                    if transmit.sendpacket(packet.as_slice()).is_err(){exit(4)}
                 }
                 Status::EapRequestIdentity { dest_mac, ipv4, ipv6, id } => {
                     info!("发送用户名到认证服务器(mac = {}, id = {})...", dest_mac.iter().map(|x| format!("{:02x}", x)).collect::<Vec<_>>().join(":"), id);
                     let packet = packets::build_identity_packet(&dest_mac, &local_mac, &ipv4, &ipv6, username.as_str(), id);
-                    sc.cap_mut().sendpacket(packet.as_slice()).unwrap();
+                    if transmit.sendpacket(packet.as_slice()).is_err(){exit(4)}
                 }
                 Status::EapRequestPassword { dest_mac, ipv4, ipv6, id, seed, seed_len } => {
                     info!("发送密码到认证服务器(mac = {}, id = {}, seed_len = {})...", dest_mac.iter().map(|x| format!("{:02x}", x)).collect::<Vec<_>>().join(":"), id, seed_len);
                     let packet = packets::build_password_packet(&dest_mac, &local_mac, &ipv4, &ipv6, username.as_str(), password.as_str(), id, &seed[0..seed_len as usize]);
-                    sc.cap_mut().sendpacket(packet.as_slice()).unwrap();
+                    if transmit.sendpacket(packet.as_slice()).is_err(){exit(4)}
                 }
                 Status::AuthSuccess { .. } => {
                     info!("认证成功...欢迎来到互联网世界！");
@@ -210,7 +216,7 @@ fn spawn_packet_sender(
                 }
                 Status::Heartbeat { dest_mac } => {
                     let packet = packets::build_heartbeat_packet(&dest_mac, &local_mac);
-                    sc.cap_mut().sendpacket(packet.as_slice()).unwrap();
+                    if transmit.sendpacket(packet.as_slice()).is_err(){exit(4)}
                 }
             }
         }
@@ -218,15 +224,16 @@ fn spawn_packet_sender(
     sender
 }
 
-fn start_loop(sc: Arc<SharedCapture>, ipv4: [u8; 4], ipv6: [u8; 16]) -> std::sync::mpsc::Receiver<Status> {
+fn start_loop(sc: Arc<SharedCapture>, mut cap:Capture<Active>, ipv4: [u8; 4], ipv6: [u8; 16]) -> std::sync::mpsc::Receiver<Status> {
     let (sender, receiver) = std::sync::mpsc::channel();
     thread::spawn(move || {
         loop {
             if sc.status() == Status::Logoff {
                 break
             }
-            let cap = sc.cap_mut();
-            let _ = cap.for_each(None, |packet| {
+
+            let result = cap.for_each(None, |packet| {
+                if packet.data.len() < 23 {return;}
                 if packet.data[12] != 0x88 || packet.data[13] != 0x8e {
                     if option_env!("MENTORUST_DEBUG") == Some("1") {
                         warn!("Pcap loop: not 0x888e: {}", packet.data[12..14].iter().map(|x| format!("{:02x}", x)).collect::<String>());
@@ -241,7 +248,9 @@ fn start_loop(sc: Arc<SharedCapture>, ipv4: [u8; 4], ipv6: [u8; 16]) -> std::syn
                         id: packet.data[19],
                     }).unwrap();
                 } else if packet.data[18] == CODE_REQUEST && packet.data[22] == EAP_TYPE_MD5_CHALLENGE {
+                    if packet.data.len() < 24 {return;}
                     let seed_len = packet.data[23] as usize;
+                    if seed_len > 128 || seed_len + 24 > packet.data.len() {return;}
                     let mut seed = [0u8; 128];
                     (&mut seed[0..seed_len]).copy_from_slice(&packet.data[24 .. (seed_len + 24)]);
                     sender.send(Status::EapRequestPassword {
@@ -253,8 +262,8 @@ fn start_loop(sc: Arc<SharedCapture>, ipv4: [u8; 4], ipv6: [u8; 16]) -> std::syn
                         seed
                     }).unwrap();
                 } else if packet.data[18] == CODE_SUCCESS {
-                    let offset = 0x1c + packet.data[0x1b] as usize + 0x69 + 39;
-                    if offset < packet.data.len() {
+                    let offset = 0x1c + packet.data.get(0x1b).copied().unwrap_or_default() as usize + 0x69 + 39;
+                    if offset < packet.data.len() && packet.data[offset - 1]>=2 {
                         let len = if packet.data[offset - 1] as usize - 2 > packet.data.len() - offset {
                             packet.data.len() - offset
                         } else {
@@ -273,7 +282,7 @@ fn start_loop(sc: Arc<SharedCapture>, ipv4: [u8; 4], ipv6: [u8; 16]) -> std::syn
                     }).unwrap();
                 } else if packet.data[18] == CODE_FAILURE {
                     if packet.data.len() > 0x1b && packet.data[0x1b] != 0 { // 存在错误提示
-                        let len = packet.data[0x1b] as usize;
+                        let len = (packet.data[0x1b] as usize).min(packet.data.len()-0x1c);
                         let data = &packet.data[0x1c..0x1c + len];
                         let msg = GBK.decode(data).0;
                         error!("系统提示：{}", msg)
@@ -313,6 +322,7 @@ fn start_loop(sc: Arc<SharedCapture>, ipv4: [u8; 4], ipv6: [u8; 16]) -> std::syn
                     }
                 }
             });
+            if result.is_err(){exit(4)}
         }
 
     });
@@ -328,7 +338,7 @@ fn open_pcap(
         .snaplen(2048)
         .promisc(false)
         .timeout(1000)
-        .buffer_size(256)
+        .buffer_size(262144)
         .open()?;
     let rule = format!("ether proto 0x888e and (ether dst {} or ether dst 01:80:c2:00:00:03) and not ether src {}", mac, mac);
     cap.filter(&rule, false).map_err(|e|
@@ -396,5 +406,3 @@ fn find_nic(nic: &str) -> Option<Device> {
         Some(nic.clone())
     }
 }
-
-

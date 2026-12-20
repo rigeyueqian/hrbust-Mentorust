@@ -95,9 +95,9 @@ class Login : Form {
             if(!start)return;
             if(!Exists(Key))throw new Exception("请先输入账号和密码。");
             if(Process.GetProcessesByName("8021x").Length>0)throw new Exception("锐捷仍在运行，请退出锐捷后再点连接。");
-            if(Process.GetProcessesByName("Mentorust").Length>0)throw new Exception("请先关闭原来的 Mentorust 命令行窗口。");
-            string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Mentorust.exe");
-            Process.Start(path,"connect");Report("已启动，请在认证窗口查看结果并保持窗口开启。",false);
+            if(Process.GetProcessesByName("Mentorust").Length>0)throw new Exception("客户端已运行，请勿重复连接。");
+            string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"MentorustSilent.exe");
+            Process.Start(path);Report("已交给后台自动连接，关闭本窗口不影响联网。",false);
         }catch(Exception e){Report(e.Message,true);}
     }
     [STAThread] static int Main(string[] args){

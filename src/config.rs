@@ -129,6 +129,13 @@ fn connect() -> Result<()> {
 }
 pub fn run() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
+        Some("network-check") => {
+            let nic=wired()?;
+            let mac=crate::net::get_network_interface_by_name(&nic).and_then(|x|x.mac).ok_or("missing adapter")?;
+            let n=crate::net::parameters(&mac.octets()).ok_or("missing network")?;
+            println!("DHCP={} IP={} mask={} gateway={} DNS={}",n.dhcp,n.ip!=[0;4],n.mask!=[0;4],n.gateway!=[0;4],!n.dns.is_empty());
+            return Ok(());
+        }
         Some("check") => {
             wired()?;
             println!("Realtek 有线网卡匹配成功，未发送认证请求。");
